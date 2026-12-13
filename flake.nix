@@ -48,6 +48,7 @@
             inputsFrom = [ config.treefmt.build.devShell ];
             packages = [
               toolchain
+              pkgs.cargo-deny
               pkgs.just
               pkgs.ripgrep
               pkgs.typos
