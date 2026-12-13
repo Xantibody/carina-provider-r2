@@ -18,7 +18,22 @@ fmt-check:
     treefmt --ci
 
 # Static analysis, warnings are errors
-lint: lint-nix lint-rust lint-rust-wasm lint-rust-deny lint-actions lint-spelling
+lint: lint-nix lint-rust lint-rust-wasm lint-rust-deny lint-actions lint-spelling lint-adr
+
+# ADR files are named NNNN-kebab-title.md and each number is used once
+lint-adr:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    dir=docs/adr
+    test -d "$dir" || { echo "$dir: missing; create it with template.md" >&2; exit 1; }
+    if bad=$(ls "$dir" | grep -Ev '^([0-9]{4}-[a-z0-9-]+\.md|template\.md)$'); then
+        echo "$dir: rename $bad to NNNN-kebab-title.md (lowercase ASCII, next free number)" >&2
+        exit 1
+    fi
+    if dup=$(ls "$dir" | grep -Eo '^[0-9]{4}' | sort | uniq -d | grep .); then
+        echo "$dir: number $dup is used twice; give the newer record the next free number" >&2
+        exit 1
+    fi
 
 # Nix anti-patterns statix cannot rewrite, and deadnix skips without a HACK
 lint-nix: (lint-comments "#" "*.nix")
