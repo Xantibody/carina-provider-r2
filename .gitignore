@@ -1,0 +1,5 @@
+# Where direnv unpacks the devShell
+/.direnv/
+
+# Cargo build output
+/target/
