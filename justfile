@@ -18,7 +18,7 @@ fmt-check:
     treefmt --ci
 
 # Static analysis, warnings are errors
-lint: lint-nix lint-rust lint-rust-wasm lint-rust-deny lint-spelling
+lint: lint-nix lint-rust lint-rust-wasm lint-rust-deny lint-actions lint-spelling
 
 # Nix anti-patterns statix cannot rewrite, and deadnix skips without a HACK
 lint-nix: (lint-comments "#" "*.nix")
@@ -58,6 +58,10 @@ lint-rust-deny:
 # RustSec advisories. Fetches the database on every run, so CI runs it on a schedule instead of in check.
 audit-rust:
     cargo deny check advisories
+
+# Workflows: template injection and unpinned actions
+lint-actions:
+    zizmor --offline .
 
 # Misspelled identifiers, comments and docs
 lint-spelling:
