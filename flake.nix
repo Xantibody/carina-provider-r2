@@ -63,6 +63,13 @@
               deadnix.enable = true;
               just.enable = true;
               actionlint.enable = true;
+              rustfmt = {
+                enable = true;
+                edition = "2024";
+                package = toolchain;
+              };
+              taplo.enable = true;
+              oxfmt.enable = true;
             };
           };
         };
