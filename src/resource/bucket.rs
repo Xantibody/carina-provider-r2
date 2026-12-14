@@ -13,7 +13,8 @@ use carina_plugin_sdk::types::{
     ProviderError, ReadOutcome, ResourceId, UpdateOutcome as Updated, UpdateRequest, Value,
 };
 use carina_plugin_sdk::{
-    CreateAttempt, CreateStep, CreateVerdict, Never, Sent, UpdateOutcome, expect_diagnostic,
+    CreateAttempt, CreateStep, CreateVerdict, DeleteOutcome, Never, Sent, UpdateOutcome,
+    expect_diagnostic,
 };
 use http::StatusCode;
 
@@ -29,6 +30,9 @@ const LOCATION_HINT: &str = "location_hint";
 const STORAGE_CLASS: &str = "storage_class";
 const LOCATION: &str = "location";
 const CREATION_DATE: &str = "creation_date";
+
+/// Cloudflare's error code for deleting a bucket that still holds objects.
+const BUCKET_NOT_EMPTY: u32 = 10008;
 
 /// Cloudflare's jurisdictions, each paired with its DSL spelling.
 const JURISDICTIONS: [(&str, &str); 5] = [
@@ -309,6 +313,26 @@ pub fn update<T: Transport>(
             attributes: request.state_after_patch().attributes,
         },
     }))
+}
+
+/// Delete the bucket `identifier` names.
+pub fn delete<T: Transport>(
+    cloudflare: &Cloudflare<T>,
+    identifier: &AppliedIdentifier,
+) -> Result<DeleteOutcome<Never>, ProviderError> {
+    let (jurisdiction, name) = located(identifier)?;
+    match cloudflare.delete_bucket(jurisdiction, name) {
+        Ok(()) => Ok(DeleteOutcome::Deleted),
+        Err(failure) if failure.status == Some(StatusCode::NOT_FOUND) => Ok(DeleteOutcome::Deleted),
+        Err(failure) if failure.codes.contains(&BUCKET_NOT_EMPTY) => {
+            Err(ProviderError::api_error(format!(
+                "{name} is not empty, and R2 deletes only empty buckets: delete the objects in \
+                 {name} first. This provider does not delete objects, with force_delete or without"
+            ))
+            .for_provider(PROVIDER_NAME))
+        }
+        Err(failure) => Err(failure.error.for_provider(PROVIDER_NAME)),
+    }
 }
 
 #[cfg(test)]
