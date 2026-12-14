@@ -251,10 +251,15 @@ impl<T: Transport> Cloudflare<T> {
         let response = self
             .transport
             .send(&account.token, request)
-            .map_err(|error| {
-                Failure::unanswered(ProviderError::api_error(format!(
-                    "no response from Cloudflare: {error:?}"
-                )))
+            .map_err(|error| Failure {
+                error: ProviderError::api_error(match error {
+                    TransportError::NotSent => "the request to Cloudflare was not sent",
+                    TransportError::MaybeSent => {
+                        "the request to Cloudflare was sent but no answer came back"
+                    }
+                }),
+                status: None,
+                maybe_applied: error == TransportError::MaybeSent,
             })?;
         let status = response.status();
         let envelope: Envelope<R> = serde_json::from_slice(response.body()).map_err(|error| {
@@ -288,13 +293,18 @@ pub struct Failure {
     pub error: ProviderError,
     /// The status Cloudflare answered with, when an answer came back.
     pub status: Option<StatusCode>,
+    /// Whether Cloudflare may have acted on the request. Only a request never sent, or one
+    /// Cloudflare refused with a 4xx, certainly changed nothing.
+    pub maybe_applied: bool,
 }
 
 impl Failure {
+    /// The request never left the component.
     fn unanswered(error: ProviderError) -> Self {
         Self {
             error,
             status: None,
+            maybe_applied: false,
         }
     }
 
@@ -302,6 +312,7 @@ impl Failure {
         Self {
             error,
             status: Some(status),
+            maybe_applied: !status.is_client_error(),
         }
     }
 }

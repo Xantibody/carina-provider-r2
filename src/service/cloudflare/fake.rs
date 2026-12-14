@@ -52,6 +52,11 @@ impl FakeTransport {
         self.replies.borrow_mut().push_back(Ok(response));
     }
 
+    /// Fail the next request without an answer.
+    pub fn fail(&self, error: TransportError) {
+        self.replies.borrow_mut().push_back(Err(error));
+    }
+
     pub fn requests(&self) -> std::cell::Ref<'_, Vec<SentRequest>> {
         self.requests.borrow()
     }
