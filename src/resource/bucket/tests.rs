@@ -4,7 +4,10 @@ use carina_core::test_utils::provider_text::BindProviderText;
 use carina_plugin_sdk::protocol::types::{
     CreateStep as WireCreateStep, CreateVerdict as WireCreateVerdict,
 };
-use carina_plugin_sdk::types::{CreateRequest, Directives, Resource, ResourceId, Value};
+use carina_plugin_sdk::types::{
+    AppliedIdentifier, CreateRequest, Directives, ReadOutcome, ReadRequest, Resource, ResourceId,
+    Value,
+};
 use carina_plugin_sdk::{CarinaProvider, dispatch_create};
 use serde_json::json;
 
@@ -164,4 +167,52 @@ fn reports_a_bucket_cloudflare_refused_as_not_created() {
     let message = error.into_host_for_test().to_wire().message;
     assert!(message.contains("already exists"), "{message}");
     assert!(message.contains("10004"), "{message}");
+}
+
+fn identifier(value: &str) -> AppliedIdentifier {
+    AppliedIdentifier::new(value).unwrap()
+}
+
+#[test]
+fn reads_a_bucket_by_its_jurisdiction_and_name() {
+    let fake = FakeTransport::default();
+    fake.respond(200, &success(&photos("WEUR")));
+
+    let outcome = provider(&fake)
+        .read(&id(), &identifier("eu/photos"), ReadRequest)
+        .unwrap();
+
+    let ReadOutcome::Found { state } = outcome else {
+        panic!("expected the bucket, got {outcome:?}");
+    };
+    assert_eq!(state.identifier.as_str(), "eu/photos");
+    assert_eq!(
+        state.attributes,
+        strings(&[
+            ("name", "photos"),
+            ("jurisdiction", "eu"),
+            ("storage_class", "Standard"),
+            ("location", "weur"),
+            ("creation_date", "2026-12-14T00:00:00.000Z"),
+        ])
+    );
+    let request = &fake.requests()[0];
+    assert_eq!(request.method, "GET");
+    assert_eq!(request.uri, format!("{BUCKETS}/photos"));
+    assert_eq!(request.header("cf-r2-jurisdiction"), Some("eu"));
+}
+
+#[test]
+fn reads_a_bucket_cloudflare_does_not_have_as_not_found() {
+    let fake = FakeTransport::default();
+    fake.respond(404, &failure(10006, "The specified bucket does not exist."));
+
+    let outcome = provider(&fake)
+        .read(&id(), &identifier("default/photos"), ReadRequest)
+        .unwrap();
+
+    assert!(
+        matches!(outcome, ReadOutcome::NotFound { .. }),
+        "{outcome:?}"
+    );
 }
