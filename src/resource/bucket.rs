@@ -9,10 +9,12 @@ use carina_plugin_sdk::core::schema::{
     ValidatedResourceSchema,
 };
 use carina_plugin_sdk::types::{
-    AppliedIdentifier, AppliedState, CreateRequest, Observation, ProviderError, ReadOutcome,
-    ResourceId, Value,
+    AppliedIdentifier, AppliedPersistedState, AppliedState, CreateRequest, Observation,
+    ProviderError, ReadOutcome, ResourceId, UpdateOutcome as Updated, UpdateRequest, Value,
 };
-use carina_plugin_sdk::{CreateAttempt, CreateStep, CreateVerdict, Never, Sent, expect_diagnostic};
+use carina_plugin_sdk::{
+    CreateAttempt, CreateStep, CreateVerdict, Never, Sent, UpdateOutcome, expect_diagnostic,
+};
 use http::StatusCode;
 
 use crate::PROVIDER_NAME;
@@ -273,6 +275,40 @@ pub fn create<T: Transport>(
             )))
         }
     }
+}
+
+/// Apply `request`'s patch to the bucket `identifier` names. Only the storage class changes in place.
+pub fn update<T: Transport>(
+    cloudflare: &Cloudflare<T>,
+    id: &ResourceId,
+    identifier: &AppliedIdentifier,
+    request: &UpdateRequest,
+) -> Result<UpdateOutcome<Never>, ProviderError> {
+    let mut storage_class = None;
+    for op in &request.patch.ops {
+        match (op.key(), op.sent_value()) {
+            (STORAGE_CLASS, Some(Value::String(value))) => storage_class = Some(value.as_str()),
+            (key, _) => {
+                return Err(invalid(format!(
+                    "only {STORAGE_CLASS} can change on an existing bucket, not {key}; \
+                     Carina replaces the bucket for the others"
+                )));
+            }
+        }
+    }
+    if let Some(storage_class) = storage_class {
+        let (jurisdiction, name) = located(identifier)?;
+        cloudflare
+            .set_storage_class(jurisdiction, name, storage_class)
+            .map_err(|failure| failure.error.for_provider(PROVIDER_NAME))?;
+    }
+    Ok(UpdateOutcome::Done(Updated::Success {
+        state: AppliedPersistedState {
+            id: id.clone(),
+            identifier: identifier.clone(),
+            attributes: request.state_after_patch().attributes,
+        },
+    }))
 }
 
 #[cfg(test)]
