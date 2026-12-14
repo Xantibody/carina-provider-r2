@@ -48,6 +48,11 @@ impl<T: Transport + Default> Default for R2Provider<T> {
     }
 }
 
+fn unknown_resource_type(resource_type: &str) -> ProviderError {
+    ProviderError::invalid_input(format!("r2 has no resource type {resource_type}"))
+        .for_provider(PROVIDER_NAME)
+}
+
 fn not_yet(operation: &str) -> ProviderError {
     ProviderError::internal(format!("{operation} is not implemented yet"))
         .for_provider(PROVIDER_NAME)
@@ -114,11 +119,16 @@ impl<T: Transport> CarinaProvider for R2Provider<T> {
 
     fn create(
         &self,
-        _id: &ResourceId,
-        _request: CreateRequest,
+        id: &ResourceId,
+        request: CreateRequest,
         attempt: CreateAttempt,
     ) -> Result<CreateStep<Never>, CreateVerdict<Never>> {
-        Err(attempt.not_created(not_yet("create")))
+        match id.resource_type.as_str() {
+            bucket::RESOURCE_TYPE => {
+                bucket::create(&self.cloudflare, &request, attempt).map_err(|verdict| *verdict)
+            }
+            other => Err(attempt.not_created(unknown_resource_type(other))),
+        }
     }
 
     fn poll_create(

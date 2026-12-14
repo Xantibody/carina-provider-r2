@@ -1,24 +1,71 @@
 //! `r2.Bucket`: an R2 bucket.
 
+use std::collections::BTreeMap;
+
 use carina_plugin_sdk::core::provider_text::ProviderDiagnostic;
+use carina_plugin_sdk::core::resource::{ConcreteValue, Value as SchemaValue};
 use carina_plugin_sdk::core::schema::{
     AttributeSchema, AttributeType, PatternMatch, PatternSpec, ResourceSchema, TypeIdentity,
     ValidatedResourceSchema,
 };
-use carina_plugin_sdk::expect_diagnostic;
+use carina_plugin_sdk::types::{AppliedIdentifier, CreateRequest, ProviderError, Value};
+use carina_plugin_sdk::{CreateAttempt, CreateStep, CreateVerdict, Never, Sent, expect_diagnostic};
+
+use crate::PROVIDER_NAME;
+use crate::service::cloudflare::{Bucket, Cloudflare, DEFAULT_JURISDICTION, NewBucket, Transport};
 
 /// The resource type, as written after the provider name (`r2.Bucket`).
 pub const RESOURCE_TYPE: &str = "Bucket";
 
+const NAME: &str = "name";
+const JURISDICTION: &str = "jurisdiction";
+const LOCATION_HINT: &str = "location_hint";
+const STORAGE_CLASS: &str = "storage_class";
+const LOCATION: &str = "location";
+const CREATION_DATE: &str = "creation_date";
+
+/// Cloudflare's jurisdictions, each paired with its DSL spelling.
+const JURISDICTIONS: [(&str, &str); 5] = [
+    ("default", "default"),
+    ("eu", "eu"),
+    ("us", "us"),
+    ("fedramp", "fedramp"),
+    ("fedramp-high", "fedramp_high"),
+];
+const LOCATION_HINTS: [&str; 6] = ["apac", "eeur", "enam", "weur", "wnam", "oc"];
+const STORAGE_CLASSES: [&str; 2] = ["Standard", "InfrequentAccess"];
+
+fn enum_type(name: &str, values: &[&str], dsl_aliases: &[(&str, &str)]) -> AttributeType {
+    AttributeType::enum_(
+        TypeIdentity::new(Some(PROVIDER_NAME), [RESOURCE_TYPE], name),
+        Some(values.iter().map(|value| (*value).to_owned()).collect()),
+        dsl_aliases
+            .iter()
+            .map(|(api, dsl)| ((*api).to_owned(), (*dsl).to_owned()))
+            .collect(),
+        None,
+        None,
+    )
+}
+
+fn default_string(value: &str) -> SchemaValue {
+    SchemaValue::Concrete(ConcreteValue::String(value.into()))
+}
+
 pub fn schema() -> ValidatedResourceSchema {
+    let jurisdictions: Vec<&str> = JURISDICTIONS.iter().map(|(api, _)| *api).collect();
     expect_diagnostic(
         ResourceSchema::new(RESOURCE_TYPE)
             .with_description("An R2 bucket")
             .attribute(
                 AttributeSchema::required(
-                    "name",
+                    NAME,
                     AttributeType::refined_string(
-                        Some(TypeIdentity::new(Some("r2"), [RESOURCE_TYPE], "Name")),
+                        Some(TypeIdentity::new(
+                            Some(PROVIDER_NAME),
+                            [RESOURCE_TYPE],
+                            "Name",
+                        )),
                         Some(PatternSpec::new(
                             r"^[a-z0-9][a-z0-9-]{1,61}[a-z0-9]$",
                             PatternMatch::Full,
@@ -35,7 +82,146 @@ pub fn schema() -> ValidatedResourceSchema {
                 )
                 .build(),
             )
+            .attribute(
+                AttributeSchema::optional(
+                    JURISDICTION,
+                    enum_type("Jurisdiction", &jurisdictions, &JURISDICTIONS),
+                )
+                .create_only()
+                .identity()
+                .with_default(default_string(DEFAULT_JURISDICTION))
+                .with_description(
+                    "Where the bucket's data is guaranteed to stay. A bucket's name is unique \
+                     within its jurisdiction",
+                )
+                .build(),
+            )
+            .attribute(
+                AttributeSchema::optional(
+                    LOCATION_HINT,
+                    enum_type("LocationHint", &LOCATION_HINTS, &[]),
+                )
+                .create_only()
+                .write_only()
+                .with_description(
+                    "The region Cloudflare should place the bucket in. A hint only: \
+                     `location` reports where it went",
+                )
+                .build(),
+            )
+            .attribute(
+                AttributeSchema::optional(
+                    STORAGE_CLASS,
+                    enum_type("StorageClass", &STORAGE_CLASSES, &[]),
+                )
+                .with_default(default_string("Standard"))
+                .with_description("The storage class of objects uploaded without one")
+                .build(),
+            )
+            .attribute(
+                AttributeSchema::provider_populated(LOCATION, AttributeType::string())
+                    .with_description("The region Cloudflare placed the bucket in")
+                    .build(),
+            )
+            .attribute(
+                AttributeSchema::provider_populated(CREATION_DATE, AttributeType::string())
+                    .with_description("When the bucket was created")
+                    .build(),
+            )
             .validate()
             .map_err(ProviderDiagnostic::new),
     )
 }
+
+/// The bucket the configuration asks for.
+struct Desired {
+    jurisdiction: String,
+    bucket: NewBucket,
+}
+
+impl Desired {
+    fn from_attributes(attributes: &BTreeMap<String, Value>) -> Result<Self, ProviderError> {
+        let name =
+            string(attributes, NAME)?.ok_or_else(|| invalid(format!("{NAME} is required")))?;
+        Ok(Self {
+            jurisdiction: string(attributes, JURISDICTION)?
+                .unwrap_or_else(|| DEFAULT_JURISDICTION.to_owned()),
+            bucket: NewBucket {
+                name,
+                location_hint: string(attributes, LOCATION_HINT)?,
+                storage_class: string(attributes, STORAGE_CLASS)?,
+            },
+        })
+    }
+
+    /// How state names the bucket: its jurisdiction and name, which together are unique in an account.
+    fn identifier(&self) -> Result<AppliedIdentifier, ProviderError> {
+        AppliedIdentifier::new(format!("{}/{}", self.jurisdiction, self.bucket.name))
+            .map_err(|_| invalid(format!("{NAME} must not be empty")))
+    }
+}
+
+fn string(
+    attributes: &BTreeMap<String, Value>,
+    key: &str,
+) -> Result<Option<String>, ProviderError> {
+    match attributes.get(key) {
+        None => Ok(None),
+        Some(Value::String(value)) => Ok(Some(value.clone())),
+        Some(_) => Err(invalid(format!("{key} must be a string"))),
+    }
+}
+
+fn invalid(message: String) -> ProviderError {
+    ProviderError::invalid_input(message).for_provider(PROVIDER_NAME)
+}
+
+/// The state Carina keeps for `bucket`.
+fn attributes(jurisdiction: &str, bucket: &Bucket) -> BTreeMap<String, Value> {
+    BTreeMap::from([
+        (NAME.to_owned(), Value::String(bucket.name.clone())),
+        (
+            JURISDICTION.to_owned(),
+            Value::String(jurisdiction.to_owned()),
+        ),
+        (
+            STORAGE_CLASS.to_owned(),
+            Value::String(bucket.storage_class.clone()),
+        ),
+        (
+            LOCATION.to_owned(),
+            Value::String(bucket.location.to_lowercase()),
+        ),
+        (
+            CREATION_DATE.to_owned(),
+            Value::String(bucket.creation_date.clone()),
+        ),
+    ])
+}
+
+/// Create the bucket `request` describes. The verdict is boxed because the SDK's is large.
+pub fn create<T: Transport>(
+    cloudflare: &Cloudflare<T>,
+    request: &CreateRequest,
+    attempt: CreateAttempt,
+) -> Result<CreateStep<Never>, Box<CreateVerdict<Never>>> {
+    let desired = match Desired::from_attributes(&request.resource.attributes) {
+        Ok(desired) => desired,
+        Err(error) => return Err(Box::new(attempt.not_created(error))),
+    };
+    let identifier = match desired.identifier() {
+        Ok(identifier) => identifier,
+        Err(error) => return Err(Box::new(attempt.not_created(error))),
+    };
+    match cloudflare.create_bucket(&desired.jurisdiction, &desired.bucket) {
+        Ok(bucket) => Ok(attempt
+            .issued(identifier, Sent::AllRequestAttributes)
+            .succeeded(attributes(&desired.jurisdiction, &bucket))),
+        Err(error) => Err(Box::new(
+            attempt.not_created(error.for_provider(PROVIDER_NAME)),
+        )),
+    }
+}
+
+#[cfg(test)]
+mod tests;
