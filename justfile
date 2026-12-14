@@ -18,7 +18,16 @@ fmt-check:
     treefmt --ci
 
 # Static analysis, warnings are errors
-lint: lint-nix lint-rust lint-rust-wasm lint-rust-deny lint-actions lint-spelling lint-adr
+lint: lint-nix lint-rust lint-rust-wasm lint-rust-deny lint-actions lint-spelling lint-adr lint-layout
+
+# Imports point one way: resources call the Cloudflare service, never the reverse (docs/adr/0005)
+lint-layout:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    if rg -n --glob 'src/service/**/*.rs' 'crate::(resource|R2Provider)\b' .; then
+        echo 'error: src/service must not import crate::resource or crate::R2Provider; take the value as an argument' >&2
+        exit 1
+    fi
 
 # ADR files are named NNNN-kebab-title.md and each number is used once
 lint-adr:
