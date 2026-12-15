@@ -38,46 +38,74 @@ pub struct Settings {
     pub api_token: String,
 }
 
+const ACCOUNT_ID_EXAMPLE: &str = "'<the 32 hex characters of the account ID>'";
+const API_TOKEN_EXAMPLE: &str = "env('CLOUDFLARE_API_TOKEN')";
+
 impl Settings {
+    /// Check the provider block attributes that already have a value.
+    ///
+    /// # Errors
+    ///
+    /// An invalid-input error naming the attribute that is malformed.
+    pub fn check_provider_block(attrs: &BTreeMap<String, Value>) -> Result<(), ProviderError> {
+        // AIDEV-NOTE: Carina drops an attribute it has not evaluated yet, such as `env(...)`, before validate, so only initialize can tell one is missing.
+        account_id(attrs)?;
+        api_token(attrs)?;
+        Ok(())
+    }
+
     /// Read the settings from the provider block.
     ///
     /// # Errors
     ///
     /// An invalid-input error naming the attribute that is missing or malformed.
     pub fn from_provider_block(attrs: &BTreeMap<String, Value>) -> Result<Self, ProviderError> {
-        let account_id = required(
-            attrs,
-            ACCOUNT_ID,
-            "'<the 32 hex characters of the account ID>'",
-        )?;
-        if account_id.len() != 32
-            || !account_id
-                .bytes()
-                .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
-        {
-            return Err(ProviderError::invalid_input(format!(
-                "{ACCOUNT_ID} must be a Cloudflare account ID: 32 lowercase hex characters"
-            )));
-        }
-        let api_token = required(attrs, API_TOKEN, "env('CLOUDFLARE_API_TOKEN')")?;
         Ok(Self {
-            account_id,
-            api_token,
+            account_id: account_id(attrs)?.ok_or_else(|| unset(ACCOUNT_ID, ACCOUNT_ID_EXAMPLE))?,
+            api_token: api_token(attrs)?.ok_or_else(|| unset(API_TOKEN, API_TOKEN_EXAMPLE))?,
         })
     }
 }
 
-fn required(
+/// The account ID, when the provider block has one.
+fn account_id(attrs: &BTreeMap<String, Value>) -> Result<Option<String>, ProviderError> {
+    let Some(account_id) = string(attrs, ACCOUNT_ID, ACCOUNT_ID_EXAMPLE)? else {
+        return Ok(None);
+    };
+    if account_id.len() != 32
+        || !account_id
+            .bytes()
+            .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+    {
+        return Err(ProviderError::invalid_input(format!(
+            "{ACCOUNT_ID} must be a Cloudflare account ID: 32 lowercase hex characters"
+        )));
+    }
+    Ok(Some(account_id))
+}
+
+/// The API token, when the provider block has one.
+fn api_token(attrs: &BTreeMap<String, Value>) -> Result<Option<String>, ProviderError> {
+    string(attrs, API_TOKEN, API_TOKEN_EXAMPLE)
+}
+
+/// The value of `key`, when the provider block has one. Anything but a non-empty string is refused.
+fn string(
     attrs: &BTreeMap<String, Value>,
     key: &str,
     example: &str,
-) -> Result<String, ProviderError> {
+) -> Result<Option<String>, ProviderError> {
     match attrs.get(key) {
-        Some(Value::String(value)) if !value.is_empty() => Ok(value.clone()),
-        _ => Err(ProviderError::invalid_input(format!(
-            "set {key} in the provider block, for example `{key} = {example}`"
-        ))),
+        None => Ok(None),
+        Some(Value::String(value)) if !value.is_empty() => Ok(Some(value.clone())),
+        Some(_) => Err(unset(key, example)),
     }
+}
+
+fn unset(key: &str, example: &str) -> ProviderError {
+    ProviderError::invalid_input(format!(
+        "set {key} in the provider block, for example `{key} = {example}`"
+    ))
 }
 
 /// How a request failed before Cloudflare's response came back.

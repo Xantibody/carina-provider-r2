@@ -84,9 +84,7 @@ impl<T: Transport> CarinaProvider for R2Provider<T> {
     }
 
     fn validate_config(&self, attrs: &BTreeMap<String, Value>) -> Result<(), ProviderError> {
-        Settings::from_provider_block(attrs)
-            .map(drop)
-            .map_err(|error| error.for_provider(PROVIDER_NAME))
+        Settings::check_provider_block(attrs).map_err(|error| error.for_provider(PROVIDER_NAME))
     }
 
     fn initialize(

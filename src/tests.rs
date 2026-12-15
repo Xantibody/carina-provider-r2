@@ -50,27 +50,53 @@ fn accepts_a_provider_block_with_an_account_id_and_an_api_token() {
 }
 
 #[test]
-fn rejects_a_provider_block_naming_the_attribute_to_fix() {
+fn accepts_a_provider_block_whose_values_carina_has_not_evaluated_yet() {
+    for block in [
+        provider_block(&[]),
+        provider_block(&[("account_id", ACCOUNT_ID)]),
+    ] {
+        assert!(provider().validate_config(&block).is_ok(), "{block:?}");
+    }
+}
+
+fn assert_names_the_attribute(
+    error: ProviderError,
+    block: &BTreeMap<String, Value>,
+    attribute: &str,
+) {
+    let error = error.into_host_for_test();
+    assert_eq!(error.kind(), ProviderErrorKind::InvalidInput, "{block:?}");
+    let message = error.to_wire().message;
+    assert!(message.contains(attribute), "{message}");
+}
+
+#[test]
+fn rejects_a_malformed_provider_block_naming_the_attribute_to_fix() {
     for (block, attribute) in [
-        (provider_block(&[("api_token", API_TOKEN)]), "account_id"),
         (
             provider_block(&[("account_id", "not-an-account"), ("api_token", API_TOKEN)]),
             "account_id",
         ),
-        (provider_block(&[("account_id", ACCOUNT_ID)]), "api_token"),
         (
             provider_block(&[("account_id", ACCOUNT_ID), ("api_token", "")]),
             "api_token",
         ),
     ] {
-        let error = provider()
-            .validate_config(&block)
-            .unwrap_err()
-            .into_host_for_test();
+        let error = provider().validate_config(&block).unwrap_err();
 
-        assert_eq!(error.kind(), ProviderErrorKind::InvalidInput, "{block:?}");
-        let message = error.to_wire().message;
-        assert!(message.contains(attribute), "{message}");
+        assert_names_the_attribute(error, &block, attribute);
+    }
+}
+
+#[test]
+fn refuses_to_initialize_without_an_attribute_naming_it() {
+    for (block, attribute) in [
+        (provider_block(&[("api_token", API_TOKEN)]), "account_id"),
+        (provider_block(&[("account_id", ACCOUNT_ID)]), "api_token"),
+    ] {
+        let error = provider().initialize(&block).unwrap_err();
+
+        assert_names_the_attribute(error, &block, attribute);
     }
 }
 

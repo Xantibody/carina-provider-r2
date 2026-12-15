@@ -39,4 +39,7 @@ it.
 
 ## Enforced by
 
-The provider's config schema marks both attributes required, so `carina validate` fails without them.
+`just check` -> test `tests::refuses_to_initialize_without_an_attribute_naming_it`: `initialize` refuses a block
+without either attribute and names it. `carina validate` cannot catch a missing one, because Carina drops a value
+that comes from `env()` until it evaluates it (test
+`tests::accepts_a_provider_block_whose_values_carina_has_not_evaluated_yet`).
