@@ -5,6 +5,18 @@ edition = "2024"
 publish = false
 
 [dependencies]
+# AIDEV-NOTE: the SDK is not on crates.io; pin the commit of the Carina release users run (v0.19.0, protocol 28).
+carina-plugin-sdk = { git = "https://github.com/carina-rs/carina", rev = "fdf01e6004aa8463b8fed644b8788f121c528f1e", version = "0.19.0" }
+http = "1"
+# AIDEV-NOTE: export_provider! expands to code that names serde and serde_json from the calling crate.
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+[target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
+# AIDEV-NOTE: the SDK keeps an error's text opaque; only carina-core's test utilities bind it so a test can read it.
+carina-core = { git = "https://github.com/carina-rs/carina", rev = "fdf01e6004aa8463b8fed644b8788f121c528f1e", version = "0.19.0", features = [
+  "test-utils",
+] }
 
 [lints.rust]
 unsafe_code = "forbid"
