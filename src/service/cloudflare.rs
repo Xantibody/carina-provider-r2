@@ -6,7 +6,7 @@ use carina_plugin_sdk::core::schema::{AttributeType, SecretRequirement, Validate
 #[cfg(target_arch = "wasm32")]
 use carina_plugin_sdk::protected_material::{RegisteredSecret, SecretMaterial};
 use carina_plugin_sdk::types::{ProviderError, Value};
-use http::{Method, Request, Response};
+use http::{Method, Request, Response, StatusCode};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
@@ -228,15 +228,27 @@ impl<T: Transport> Cloudflare<T> {
     /// # Errors
     ///
     /// Cloudflare refused the request, or no usable answer came back.
-    pub fn create_bucket(
-        &self,
-        jurisdiction: &str,
-        bucket: &NewBucket,
-    ) -> Result<Bucket, ProviderError> {
+    pub fn create_bucket(&self, jurisdiction: &str, bucket: &NewBucket) -> Result<Bucket, Failure> {
         let body = serde_json::to_vec(bucket).map_err(|error| {
-            ProviderError::internal(format!("cannot encode the bucket to create: {error}"))
+            Failure::unanswered(ProviderError::internal(format!(
+                "cannot encode the bucket to create: {error}"
+            )))
         })?;
         self.call(Method::POST, "/r2/buckets", jurisdiction, body)
+    }
+
+    /// The bucket `name` in `jurisdiction`.
+    ///
+    /// # Errors
+    ///
+    /// Cloudflare refused the request, or no usable answer came back.
+    pub fn bucket(&self, jurisdiction: &str, name: &str) -> Result<Bucket, Failure> {
+        self.call(
+            Method::GET,
+            &format!("/r2/buckets/{name}"),
+            jurisdiction,
+            Vec::new(),
+        )
     }
 
     fn call<R: DeserializeOwned>(
@@ -245,9 +257,11 @@ impl<T: Transport> Cloudflare<T> {
         path: &str,
         jurisdiction: &str,
         body: Vec<u8>,
-    ) -> Result<R, ProviderError> {
+    ) -> Result<R, Failure> {
         let account = self.account.as_ref().ok_or_else(|| {
-            ProviderError::internal("the provider made a request before initialize")
+            Failure::unanswered(ProviderError::internal(
+                "the provider made a request before initialize",
+            ))
         })?;
         let mut request = Request::builder()
             .method(method)
@@ -263,32 +277,64 @@ impl<T: Transport> Cloudflare<T> {
             request = request.header("content-type", "application/json");
         }
         let request = request.body(body).map_err(|error| {
-            ProviderError::internal(format!("cannot build the Cloudflare request: {error}"))
+            Failure::unanswered(ProviderError::internal(format!(
+                "cannot build the Cloudflare request: {error}"
+            )))
         })?;
         let response = self
             .transport
             .send(&account.token, request)
             .map_err(|error| {
-                ProviderError::api_error(format!("no response from Cloudflare: {error:?}"))
+                Failure::unanswered(ProviderError::api_error(format!(
+                    "no response from Cloudflare: {error:?}"
+                )))
             })?;
+        let status = response.status();
         let envelope: Envelope<R> = serde_json::from_slice(response.body()).map_err(|error| {
-            ProviderError::api_error(format!(
-                "Cloudflare answered HTTP {} with a body that is not its JSON envelope: {error}",
-                response.status()
-            ))
+            Failure::answered(
+                status,
+                ProviderError::api_error(format!(
+                    "Cloudflare answered HTTP {status} with a body that is not its JSON envelope: {error}"
+                )),
+            )
         })?;
         match envelope.result {
-            Some(result) if envelope.success && response.status().is_success() => Ok(result),
-            _ => Err(ProviderError::api_error(format!(
-                "Cloudflare answered HTTP {}: {}",
-                response.status(),
-                envelope
-                    .errors
-                    .iter()
-                    .map(|error| format!("{} (code {})", error.message, error.code))
-                    .collect::<Vec<_>>()
-                    .join("; ")
-            ))),
+            Some(result) if envelope.success && status.is_success() => Ok(result),
+            _ => Err(Failure::answered(
+                status,
+                ProviderError::api_error(format!(
+                    "Cloudflare answered HTTP {status}: {}",
+                    envelope
+                        .errors
+                        .iter()
+                        .map(|error| format!("{} (code {})", error.message, error.code))
+                        .collect::<Vec<_>>()
+                        .join("; ")
+                )),
+            )),
+        }
+    }
+}
+
+/// Why a call returned no value.
+pub struct Failure {
+    pub error: ProviderError,
+    /// The status Cloudflare answered with, when an answer came back.
+    pub status: Option<StatusCode>,
+}
+
+impl Failure {
+    fn unanswered(error: ProviderError) -> Self {
+        Self {
+            error,
+            status: None,
+        }
+    }
+
+    fn answered(status: StatusCode, error: ProviderError) -> Self {
+        Self {
+            error,
+            status: Some(status),
         }
     }
 }

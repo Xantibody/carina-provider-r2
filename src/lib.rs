@@ -96,11 +96,14 @@ impl<T: Transport> CarinaProvider for R2Provider<T> {
 
     fn read(
         &self,
-        _id: &ResourceId,
-        _identifier: &AppliedIdentifier,
+        id: &ResourceId,
+        identifier: &AppliedIdentifier,
         _request: ReadRequest,
     ) -> Result<ReadOutcome, ProviderError> {
-        Err(not_yet("read"))
+        match id.resource_type.as_str() {
+            bucket::RESOURCE_TYPE => bucket::read(&self.cloudflare, id, identifier),
+            other => Err(unknown_resource_type(other)),
+        }
     }
 
     fn read_data_source(&self, _resource: &Resource) -> Result<State, ProviderError> {

@@ -8,8 +8,11 @@ use carina_plugin_sdk::core::schema::{
     AttributeSchema, AttributeType, PatternMatch, PatternSpec, ResourceSchema, TypeIdentity,
     ValidatedResourceSchema,
 };
-use carina_plugin_sdk::types::{AppliedIdentifier, CreateRequest, ProviderError, Value};
+use carina_plugin_sdk::types::{
+    AppliedIdentifier, AppliedState, CreateRequest, ProviderError, ReadOutcome, ResourceId, Value,
+};
 use carina_plugin_sdk::{CreateAttempt, CreateStep, CreateVerdict, Never, Sent, expect_diagnostic};
+use http::StatusCode;
 
 use crate::PROVIDER_NAME;
 use crate::service::cloudflare::{Bucket, Cloudflare, DEFAULT_JURISDICTION, NewBucket, Transport};
@@ -161,6 +164,20 @@ impl Desired {
     }
 }
 
+/// The jurisdiction and name an identifier holds.
+fn located(identifier: &AppliedIdentifier) -> Result<(&str, &str), ProviderError> {
+    identifier
+        .as_str()
+        .split_once('/')
+        .filter(|(jurisdiction, name)| !jurisdiction.is_empty() && !name.is_empty())
+        .ok_or_else(|| {
+            invalid(format!(
+                "a bucket's identifier is \"<jurisdiction>/<name>\", not {:?}",
+                identifier.as_str()
+            ))
+        })
+}
+
 fn string(
     attributes: &BTreeMap<String, Value>,
     key: &str,
@@ -199,6 +216,28 @@ fn attributes(jurisdiction: &str, bucket: &Bucket) -> BTreeMap<String, Value> {
     ])
 }
 
+/// Read the bucket `identifier` names.
+pub fn read<T: Transport>(
+    cloudflare: &Cloudflare<T>,
+    id: &ResourceId,
+    identifier: &AppliedIdentifier,
+) -> Result<ReadOutcome, ProviderError> {
+    let (jurisdiction, name) = located(identifier)?;
+    match cloudflare.bucket(jurisdiction, name) {
+        Ok(bucket) => Ok(ReadOutcome::Found {
+            state: AppliedState {
+                id: id.clone(),
+                identifier: identifier.clone(),
+                attributes: attributes(jurisdiction, &bucket),
+            },
+        }),
+        Err(failure) if failure.status == Some(StatusCode::NOT_FOUND) => {
+            Ok(ReadOutcome::NotFound { id: id.clone() })
+        }
+        Err(failure) => Err(failure.error.for_provider(PROVIDER_NAME)),
+    }
+}
+
 /// Create the bucket `request` describes. The verdict is boxed because the SDK's is large.
 pub fn create<T: Transport>(
     cloudflare: &Cloudflare<T>,
@@ -217,8 +256,8 @@ pub fn create<T: Transport>(
         Ok(bucket) => Ok(attempt
             .issued(identifier, Sent::AllRequestAttributes)
             .succeeded(attributes(&desired.jurisdiction, &bucket))),
-        Err(error) => Err(Box::new(
-            attempt.not_created(error.for_provider(PROVIDER_NAME)),
+        Err(failure) => Err(Box::new(
+            attempt.not_created(failure.error.for_provider(PROVIDER_NAME)),
         )),
     }
 }
