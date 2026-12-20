@@ -2,7 +2,11 @@
 unmaintained = "all"
 yanked = "deny"
 # An exception names the tracking issue in its reason and sets an expiry, so it closes itself.
-ignore = []
+ignore = [
+  { id = "RUSTSEC-2026-0543", reason = "HACK(https://github.com/Xantibody/carina-provider-r2/issues/5): remove once carina-core no longer depends on chrono", expiry = "2027-03-20", allow = [
+    "carina-core",
+  ] },
+]
 
 [bans]
 multiple-versions = "warn"
