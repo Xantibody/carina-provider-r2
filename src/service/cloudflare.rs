@@ -6,6 +6,9 @@ use carina_plugin_sdk::core::schema::{AttributeType, SecretRequirement, Validate
 #[cfg(target_arch = "wasm32")]
 use carina_plugin_sdk::protected_material::{RegisteredSecret, SecretMaterial};
 use carina_plugin_sdk::types::{ProviderError, Value};
+use http::{Method, Request, Response};
+use serde::de::DeserializeOwned;
+use serde::{Deserialize, Serialize};
 
 #[cfg(test)]
 pub mod fake;
@@ -14,6 +17,11 @@ pub mod fake;
 pub const ACCOUNT_ID: &str = "account_id";
 /// The provider block attribute holding the Cloudflare API token.
 pub const API_TOKEN: &str = "api_token";
+
+/// Where every request goes; the component's egress allows this host and no other.
+const API_BASE: &str = "https://api.cloudflare.com/client/v4";
+/// The jurisdiction Cloudflare assumes when a request names none.
+pub const DEFAULT_JURISDICTION: &str = "default";
 
 /// The provider block attributes, as Carina checks their types. The token is a secret Carina
 /// masks in its output and keeps out of saved plans.
@@ -105,6 +113,15 @@ fn unset(key: &str, example: &str) -> ProviderError {
     ))
 }
 
+/// How a request failed before Cloudflare's response came back.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TransportError {
+    /// The request never left the component.
+    NotSent,
+    /// The request may have reached Cloudflare; whether it took effect is unknown.
+    MaybeSent,
+}
+
 /// The way out of the component: the host registers the API token and sends requests authorized with it.
 pub trait Transport {
     /// The API token once the host knows it, which masks it in every diagnostic from then on.
@@ -116,10 +133,56 @@ pub trait Transport {
     ///
     /// The host's reason for refusing it.
     fn register(&self, api_token: String) -> Result<Self::Token, String>;
+
+    /// Authorize `request` with `token` and send it, returning Cloudflare's response whatever its status.
+    ///
+    /// # Errors
+    ///
+    /// No response came back.
+    fn send(
+        &self,
+        token: &Self::Token,
+        request: Request<Vec<u8>>,
+    ) -> Result<Response<Vec<u8>>, TransportError>;
+}
+
+/// An R2 bucket as Cloudflare reports it.
+#[derive(Debug, Deserialize)]
+pub struct Bucket {
+    pub name: String,
+    pub location: String,
+    pub storage_class: String,
+    pub creation_date: String,
+}
+
+/// The bucket a create request asks for. Cloudflare picks what is left out.
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NewBucket {
+    pub name: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub location_hint: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub storage_class: Option<String>,
+}
+
+/// The `{success, errors, result}` wrapper around every Cloudflare response body.
+#[derive(Deserialize)]
+struct Envelope<R> {
+    #[serde(default)]
+    success: bool,
+    #[serde(default)]
+    errors: Vec<Message>,
+    result: Option<R>,
+}
+
+#[derive(Deserialize)]
+struct Message {
+    code: u32,
+    message: String,
 }
 
 /// The account every request is made for, and the token that authorizes it.
-#[expect(dead_code, reason = "the bucket requests read them")]
 struct Account<Token> {
     id: String,
     token: Token,
@@ -159,6 +222,75 @@ impl<T: Transport> Cloudflare<T> {
         });
         Ok(())
     }
+
+    /// Create a bucket in `jurisdiction`.
+    ///
+    /// # Errors
+    ///
+    /// Cloudflare refused the request, or no usable answer came back.
+    pub fn create_bucket(
+        &self,
+        jurisdiction: &str,
+        bucket: &NewBucket,
+    ) -> Result<Bucket, ProviderError> {
+        let body = serde_json::to_vec(bucket).map_err(|error| {
+            ProviderError::internal(format!("cannot encode the bucket to create: {error}"))
+        })?;
+        self.call(Method::POST, "/r2/buckets", jurisdiction, body)
+    }
+
+    fn call<R: DeserializeOwned>(
+        &self,
+        method: Method,
+        path: &str,
+        jurisdiction: &str,
+        body: Vec<u8>,
+    ) -> Result<R, ProviderError> {
+        let account = self.account.as_ref().ok_or_else(|| {
+            ProviderError::internal("the provider made a request before initialize")
+        })?;
+        let mut request = Request::builder()
+            .method(method)
+            .uri(format!("{API_BASE}/accounts/{}{path}", account.id))
+            .header(
+                "user-agent",
+                concat!("carina-provider-r2/", env!("CARGO_PKG_VERSION")),
+            );
+        if jurisdiction != DEFAULT_JURISDICTION {
+            request = request.header("cf-r2-jurisdiction", jurisdiction);
+        }
+        if !body.is_empty() {
+            request = request.header("content-type", "application/json");
+        }
+        let request = request.body(body).map_err(|error| {
+            ProviderError::internal(format!("cannot build the Cloudflare request: {error}"))
+        })?;
+        let response = self
+            .transport
+            .send(&account.token, request)
+            .map_err(|error| {
+                ProviderError::api_error(format!("no response from Cloudflare: {error:?}"))
+            })?;
+        let envelope: Envelope<R> = serde_json::from_slice(response.body()).map_err(|error| {
+            ProviderError::api_error(format!(
+                "Cloudflare answered HTTP {} with a body that is not its JSON envelope: {error}",
+                response.status()
+            ))
+        })?;
+        match envelope.result {
+            Some(result) if envelope.success && response.status().is_success() => Ok(result),
+            _ => Err(ProviderError::api_error(format!(
+                "Cloudflare answered HTTP {}: {}",
+                response.status(),
+                envelope
+                    .errors
+                    .iter()
+                    .map(|error| format!("{} (code {})", error.message, error.code))
+                    .collect::<Vec<_>>()
+                    .join("; ")
+            ))),
+        }
+    }
 }
 
 /// The Carina host's `wasi:http`.
@@ -174,5 +306,21 @@ impl Transport for HostTransport {
         carina_plugin_sdk::ProviderDiagnostics::guest()
             .register_secret(SecretMaterial::new(api_token))
             .map_err(|error| error.to_string())
+    }
+
+    fn send(
+        &self,
+        token: &Self::Token,
+        request: Request<Vec<u8>>,
+    ) -> Result<Response<Vec<u8>>, TransportError> {
+        use carina_plugin_sdk::wasi_http::{SendPhase, send_request};
+
+        let request = token
+            .authorize_bearer(request)
+            .map_err(|_| TransportError::NotSent)?;
+        send_request(request).map_err(|error| match error.phase() {
+            SendPhase::NotSent => TransportError::NotSent,
+            SendPhase::MaybeSent => TransportError::MaybeSent,
+        })
     }
 }
