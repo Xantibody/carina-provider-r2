@@ -5,13 +5,14 @@ use carina_plugin_sdk::protocol::types::{
     CreateStep as WireCreateStep, CreateVerdict as WireCreateVerdict,
 };
 use carina_plugin_sdk::types::{
-    AppliedIdentifier, CreateRequest, Directives, ReadOutcome, ReadRequest, Resource, ResourceId,
-    Value,
+    AppliedIdentifier, CreateRequest, Directives, Observation, ReadOutcome, ReadRequest, Resource,
+    ResourceId, Value,
 };
-use carina_plugin_sdk::{CarinaProvider, dispatch_create};
+use carina_plugin_sdk::{CarinaProvider, Sent, dispatch_create};
 use serde_json::json;
 
 use crate::R2Provider;
+use crate::service::cloudflare::TransportError;
 use crate::service::cloudflare::fake::FakeTransport;
 
 const ACCOUNT_ID: &str = "0123456789abcdef0123456789abcdef";
@@ -215,4 +216,43 @@ fn reads_a_bucket_cloudflare_does_not_have_as_not_found() {
         matches!(outcome, ReadOutcome::NotFound { .. }),
         "{outcome:?}"
     );
+}
+
+#[test]
+fn keeps_a_bucket_that_may_have_been_created_and_reads_it_back() {
+    for first_reply in [
+        Err(TransportError::MaybeSent),
+        Ok((500, failure(10001, "Internal error"))),
+        Ok((503, failure(10001, "Service unavailable"))),
+    ] {
+        let fake = FakeTransport::default();
+        match &first_reply {
+            Err(error) => fake.fail(*error),
+            Ok((status, body)) => fake.respond(*status, body),
+        }
+        fake.respond(200, &success(&photos("APAC")));
+
+        let verdict = dispatch_create(
+            &provider(&fake),
+            &id(),
+            create_request(&[("name", "photos"), ("storage_class", "Standard")]),
+        )
+        .unwrap_err();
+
+        let WireCreateVerdict::IdentifierReported(reported) = *verdict else {
+            panic!("{first_reply:?} must keep the identifier, got {verdict:?}");
+        };
+        assert_eq!(reported.identifier.as_str(), "default/photos");
+        assert_eq!(reported.sent, Sent::only(["name", "jurisdiction"]));
+        let Observation::Read(ReadOutcome::Found { state }) = reported.observation else {
+            panic!(
+                "expected the bucket read back, got {:?}",
+                reported.observation
+            );
+        };
+        assert_eq!(state.attributes["location"], Value::String("apac".into()));
+        let requests = fake.requests();
+        assert_eq!(requests.len(), 2);
+        assert_eq!(requests[1].method, "GET");
+    }
 }

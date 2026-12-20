@@ -9,7 +9,8 @@ use carina_plugin_sdk::core::schema::{
     ValidatedResourceSchema,
 };
 use carina_plugin_sdk::types::{
-    AppliedIdentifier, AppliedState, CreateRequest, ProviderError, ReadOutcome, ResourceId, Value,
+    AppliedIdentifier, AppliedState, CreateRequest, Observation, ProviderError, ReadOutcome,
+    ResourceId, Value,
 };
 use carina_plugin_sdk::{CreateAttempt, CreateStep, CreateVerdict, Never, Sent, expect_diagnostic};
 use http::StatusCode;
@@ -256,9 +257,21 @@ pub fn create<T: Transport>(
         Ok(bucket) => Ok(attempt
             .issued(identifier, Sent::AllRequestAttributes)
             .succeeded(attributes(&desired.jurisdiction, &bucket))),
-        Err(failure) => Err(Box::new(
+        Err(failure) if !failure.maybe_applied => Err(Box::new(
             attempt.not_created(failure.error.for_provider(PROVIDER_NAME)),
         )),
+        Err(failure) => {
+            // AIDEV-NOTE: Carina forgets a bucket reported as not created, so an uncertain create reports its identifier, with only the identifying attributes as sent.
+            let issued = attempt.issued(identifier, Sent::only([NAME, JURISDICTION]));
+            let observation = match read(cloudflare, &request.resource.id, issued.identifier()) {
+                Ok(outcome) => Observation::Read(outcome),
+                Err(error) => Observation::ReadFailed(error),
+            };
+            Err(Box::new(issued.identifier_reported(
+                observation,
+                failure.error.for_provider(PROVIDER_NAME),
+            )))
+        }
     }
 }
 
