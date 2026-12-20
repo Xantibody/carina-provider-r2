@@ -7,14 +7,17 @@ It manages one resource type, `r2.Bucket`. CORS, lifecycle rules, custom domains
 an application uses to read and write objects are not covered yet; create those in the Cloudflare dashboard
 ([ADR 0004](docs/adr/0004-manage-buckets-before-s3-credentials.md)).
 
-Status: early. Every operation is tested against a fake Cloudflare API, but the provider has not yet been run against a
-real account, and there is no release yet.
+Status: early, with no release yet. Every operation is tested against a fake Cloudflare API, and with Carina v0.21.0
+against a real account: creating a bucket, reading it back with no change planned, changing its storage class in
+place, importing it, refusing to delete it while it holds an object, and deleting it once empty.
 
 ## Requirements
 
 - Carina v0.21.0. Carina loads only providers built for its own protocol version, and this provider is built for
   protocol 30, the protocol of v0.21.0.
-- A Cloudflare API token with the "Workers R2 Storage Write" permission, limited to the account that holds the buckets.
+- A Cloudflare API token with the "Workers R2 Storage Write" permission on the account that holds the buckets. On the
+  R2 dashboard's API tokens page this is "Admin Read & Write". "Object Read & Write" is not enough: it reaches the
+  objects in a bucket, not the bucket itself.
 - That account's ID: 32 hexadecimal characters, shown in the Cloudflare dashboard.
 
 ## Install
@@ -77,9 +80,30 @@ identifiers, `storage_class = InfrequentAccess` or `jurisdiction = fedramp_high`
 Cloudflare does not report `location_hint` back, so Carina compares it with the value it recorded when it created the
 bucket; `location` reports where the bucket went.
 
+A block without a `let` name also needs `jurisdiction` written out, even as `default`. Carina derives the address of an
+unnamed resource from its identity, `jurisdiction` and `name`, and does not fill the identity in from a default.
+
 Deleting a bucket succeeds only when it holds no objects. Empty it first, in the dashboard, with `wrangler` or with any
 S3 client; `force_delete` does not empty it ([ADR 0006](docs/adr/0006-delete-only-empty-buckets.md)). A bucket already
 deleted outside Carina counts as deleted.
+
+## Import an existing bucket
+
+Declare the bucket, then point an `import` block at it. The ID is `<jurisdiction>/<name>`:
+
+```crn
+let photos = r2.Bucket {
+  name = 'my-photos'
+}
+
+import {
+  to = r2.Bucket 'photos'
+  id = 'default/my-photos'
+}
+```
+
+`carina plan` shows the import, and `carina apply` records the bucket in state without changing it. Carina has no
+`location_hint` on record for an imported bucket, so writing one after the import plans no change.
 
 ## Build from source
 
