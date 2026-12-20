@@ -44,5 +44,8 @@ host masks it in diagnostics, and send it as a bearer token on every request.
 
 ## Enforced by
 
-The provider's config schema declares `api_token` a required secret, so Carina refuses to start the provider without
-it.
+`just check` -> test `tests::declares_the_api_token_secret_and_the_account_id_public`: the token is a required secret,
+so Carina refuses to start the provider without it. Test `tests::refuses_to_initialize_without_an_attribute_naming_it`:
+`initialize` refuses a block without either attribute and names it. `carina validate` cannot catch a missing
+`account_id`, because Carina drops a value that comes from `env()` until it evaluates it (test
+`tests::accepts_a_provider_block_whose_values_carina_has_not_evaluated_yet`).
