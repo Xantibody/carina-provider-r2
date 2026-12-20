@@ -1,0 +1,20 @@
+# Tests may unwrap, panic and index: a failing test is the desired outcome.
+allow-unwrap-in-tests = true
+allow-panic-in-tests = true
+allow-indexing-slicing-in-tests = true
+# Not published to crates.io, so clippy may suggest API-changing fixes.
+avoid-breaking-exported-api = false
+
+# The Carina host runs the provider in a sandbox; each entry names what to use there instead.
+disallowed-macros = [
+  { path = "std::print", reason = "the Carina host discards a provider's stdout; report through the SDK's ProviderDiagnostics" },
+  { path = "std::println", reason = "the Carina host discards a provider's stdout; report through the SDK's ProviderDiagnostics" },
+  { path = "std::eprint", reason = "the Carina host discards a provider's stderr; report through the SDK's ProviderDiagnostics" },
+  { path = "std::eprintln", reason = "the Carina host discards a provider's stderr; report through the SDK's ProviderDiagnostics" },
+]
+disallowed-methods = [
+  { path = "std::env::var", reason = "the Carina host gives a third-party provider no environment variables but HOME and RUST_LOG; take the value as a provider block attribute" },
+  { path = "std::env::var_os", reason = "the Carina host gives a third-party provider no environment variables but HOME and RUST_LOG; take the value as a provider block attribute" },
+  { path = "std::env::vars", reason = "the Carina host gives a third-party provider no environment variables but HOME and RUST_LOG; take the value as a provider block attribute" },
+  { path = "std::thread::sleep", reason = "a provider call must return quickly; return a pending result with a poll delay and let the host call back" },
+]
