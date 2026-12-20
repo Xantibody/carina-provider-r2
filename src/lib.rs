@@ -53,11 +53,6 @@ fn unknown_resource_type(resource_type: &str) -> ProviderError {
         .for_provider(PROVIDER_NAME)
 }
 
-fn not_yet(operation: &str) -> ProviderError {
-    ProviderError::internal(format!("{operation} is not implemented yet"))
-        .for_provider(PROVIDER_NAME)
-}
-
 impl<T: Transport> CarinaProvider for R2Provider<T> {
     type CreateToken = Never;
     type UpdateToken = Never;
@@ -173,11 +168,14 @@ impl<T: Transport> CarinaProvider for R2Provider<T> {
 
     fn delete(
         &self,
-        _id: &ResourceId,
-        _identifier: &AppliedIdentifier,
+        id: &ResourceId,
+        identifier: &AppliedIdentifier,
         _request: DeleteRequest,
     ) -> Result<DeleteOutcome<Never>, ProviderError> {
-        Err(not_yet("delete"))
+        match id.resource_type.as_str() {
+            bucket::RESOURCE_TYPE => bucket::delete(&self.cloudflare, identifier),
+            other => Err(unknown_resource_type(other)),
+        }
     }
 
     fn poll_delete(

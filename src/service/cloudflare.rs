@@ -7,7 +7,7 @@ use carina_plugin_sdk::core::schema::{AttributeType, SecretRequirement, Validate
 use carina_plugin_sdk::protected_material::{RegisteredSecret, SecretMaterial};
 use carina_plugin_sdk::types::{ProviderError, Value};
 use http::{Method, Request, Response, StatusCode};
-use serde::de::DeserializeOwned;
+use serde::de::{DeserializeOwned, IgnoredAny};
 use serde::{Deserialize, Serialize};
 
 #[cfg(test)]
@@ -168,12 +168,14 @@ pub struct NewBucket {
 
 /// The `{success, errors, result}` wrapper around every Cloudflare response body.
 #[derive(Deserialize)]
-struct Envelope<R> {
+struct Envelope {
     #[serde(default)]
     success: bool,
     #[serde(default)]
     errors: Vec<Message>,
-    result: Option<R>,
+    /// Read as the call's own type only after `success`, since a refusal's result is null.
+    #[serde(default)]
+    result: serde_json::Value,
 }
 
 #[derive(Deserialize)]
@@ -272,6 +274,22 @@ impl<T: Transport> Cloudflare<T> {
         )
     }
 
+    /// Delete bucket `name`. Cloudflare deletes only an empty bucket.
+    ///
+    /// # Errors
+    ///
+    /// Cloudflare refused the request, or no usable answer came back.
+    pub fn delete_bucket(&self, jurisdiction: &str, name: &str) -> Result<(), Failure> {
+        self.call::<IgnoredAny>(
+            Method::DELETE,
+            &format!("/r2/buckets/{name}"),
+            jurisdiction,
+            &[],
+            Vec::new(),
+        )
+        .map(drop)
+    }
+
     fn call<R: DeserializeOwned>(
         &self,
         method: Method,
@@ -317,10 +335,11 @@ impl<T: Transport> Cloudflare<T> {
                     }
                 }),
                 status: None,
+                codes: Vec::new(),
                 maybe_applied: error == TransportError::MaybeSent,
             })?;
         let status = response.status();
-        let envelope: Envelope<R> = serde_json::from_slice(response.body()).map_err(|error| {
+        let envelope: Envelope = serde_json::from_slice(response.body()).map_err(|error| {
             Failure::answered(
                 status,
                 ProviderError::api_error(format!(
@@ -328,21 +347,31 @@ impl<T: Transport> Cloudflare<T> {
                 )),
             )
         })?;
-        match envelope.result {
-            Some(result) if envelope.success && status.is_success() => Ok(result),
-            _ => Err(Failure::answered(
+        if !(envelope.success && status.is_success()) {
+            return Err(Failure {
+                codes: envelope.errors.iter().map(|error| error.code).collect(),
+                ..Failure::answered(
+                    status,
+                    ProviderError::api_error(format!(
+                        "Cloudflare answered HTTP {status}: {}",
+                        envelope
+                            .errors
+                            .iter()
+                            .map(|error| format!("{} (code {})", error.message, error.code))
+                            .collect::<Vec<_>>()
+                            .join("; ")
+                    )),
+                )
+            });
+        }
+        serde_json::from_value(envelope.result).map_err(|error| {
+            Failure::answered(
                 status,
                 ProviderError::api_error(format!(
-                    "Cloudflare answered HTTP {status}: {}",
-                    envelope
-                        .errors
-                        .iter()
-                        .map(|error| format!("{} (code {})", error.message, error.code))
-                        .collect::<Vec<_>>()
-                        .join("; ")
+                    "Cloudflare answered HTTP {status} with a result this provider cannot read: {error}"
                 )),
-            )),
-        }
+            )
+        })
     }
 }
 
@@ -351,6 +380,8 @@ pub struct Failure {
     pub error: ProviderError,
     /// The status Cloudflare answered with, when an answer came back.
     pub status: Option<StatusCode>,
+    /// Cloudflare's error codes, when it refused the request.
+    pub codes: Vec<u32>,
     /// Whether Cloudflare may have acted on the request. Only a request never sent, or one
     /// Cloudflare refused with a 4xx, certainly changed nothing.
     pub maybe_applied: bool,
@@ -362,6 +393,7 @@ impl Failure {
         Self {
             error,
             status: None,
+            codes: Vec::new(),
             maybe_applied: false,
         }
     }
@@ -370,6 +402,7 @@ impl Failure {
         Self {
             error,
             status: Some(status),
+            codes: Vec::new(),
             maybe_applied: !status.is_client_error(),
         }
     }

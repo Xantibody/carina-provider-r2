@@ -5,10 +5,11 @@ use carina_plugin_sdk::protocol::types::{
     CreateStep as WireCreateStep, CreateVerdict as WireCreateVerdict,
 };
 use carina_plugin_sdk::types::{
-    AppliedIdentifier, CreateRequest, Directives, Observation, PatchOp, PersistedState,
-    ReadOutcome, ReadRequest, Resource, ResourceId, UpdatePatch, UpdateRequest, Value,
+    AppliedIdentifier, CreateRequest, DeleteRequest, Directives, Observation, PatchOp,
+    PersistedState, ReadOutcome, ReadRequest, Resource, ResourceId, UpdatePatch, UpdateRequest,
+    Value,
 };
-use carina_plugin_sdk::{CarinaProvider, Sent, UpdateOutcome, dispatch_create};
+use carina_plugin_sdk::{CarinaProvider, DeleteOutcome, Sent, UpdateOutcome, dispatch_create};
 use serde_json::json;
 
 use crate::R2Provider;
@@ -315,6 +316,60 @@ fn changes_the_storage_class_in_place() {
         Some("InfrequentAccess")
     );
     assert_eq!(request.body, b"");
+}
+
+fn delete_request() -> DeleteRequest {
+    DeleteRequest {
+        directives: Directives::default(),
+    }
+}
+
+#[test]
+fn deletes_a_bucket() {
+    let fake = FakeTransport::default();
+    fake.respond(200, &success(&json!({})));
+
+    let outcome = provider(&fake)
+        .delete(&id(), &identifier("eu/photos"), delete_request())
+        .unwrap();
+
+    assert!(matches!(outcome, DeleteOutcome::Deleted), "{outcome:?}");
+    let request = &fake.requests()[0];
+    assert_eq!(request.method, "DELETE");
+    assert_eq!(request.uri, format!("{BUCKETS}/photos"));
+    assert_eq!(request.header("cf-r2-jurisdiction"), Some("eu"));
+}
+
+#[test]
+fn deletes_a_bucket_that_is_already_gone() {
+    let fake = FakeTransport::default();
+    fake.respond(404, &failure(10006, "The specified bucket does not exist."));
+
+    let outcome = provider(&fake)
+        .delete(&id(), &identifier("default/photos"), delete_request())
+        .unwrap();
+
+    assert!(matches!(outcome, DeleteOutcome::Deleted), "{outcome:?}");
+}
+
+#[test]
+fn tells_to_empty_a_bucket_cloudflare_will_not_delete() {
+    let fake = FakeTransport::default();
+    fake.respond(
+        409,
+        &failure(10008, "The bucket you tried to delete is not empty."),
+    );
+
+    let error = provider(&fake)
+        .delete(&id(), &identifier("default/photos"), delete_request())
+        .unwrap_err();
+
+    let message = error.into_host_for_test().to_wire().message;
+    assert!(message.contains("not empty"), "{message}");
+    assert!(
+        message.contains("delete the objects in photos"),
+        "{message}"
+    );
 }
 
 #[test]
