@@ -123,6 +123,11 @@ test-rust:
 build-wasm:
     cargo build --workspace --target wasm32-wasip2 --locked
 
+# Build the component users install and print its path. CI uploads it; a release attaches it.
+component:
+    cargo build --release --target wasm32-wasip2 --locked
+    @echo target/wasm32-wasip2/release/carina-provider-r2.wasm
+
 # Start the app in the foreground, the way the run skill walks its feature map
 run:
     @echo "run: not set up. Start the dev server, the CLI on a sample input, or a library's example program, as the baseline skill's step 8 says." >&2; exit 1

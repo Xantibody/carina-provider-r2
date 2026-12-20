@@ -1,0 +1,41 @@
+# A `v*` tag builds the component and attaches it, as the release's only .wasm asset, to
+# that tag's GitHub release; `carina init` installs it for `version = '<semver>'`.
+# The maintainer pushes the tag; this workflow never creates one.
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: DeterminateSystems/nix-installer-action@3138316df39ed29be04236d7ffc686fa525866aa # v23
+      - name: Refuse a tag that differs from the crate version
+        run: |
+          version=$(nix develop --command cargo metadata --no-deps --format-version 1 --locked | jq -r '.packages[0].version')
+          if [ "$TAG" != "v$version" ]; then
+            echo "::error::tag $TAG does not match version $version in Cargo.toml"
+            exit 1
+          fi
+        env:
+          TAG: ${{ github.ref_name }}
+      - run: nix develop --command just component
+      - name: Create the release with the component attached
+        run: gh release create "$TAG" target/wasm32-wasip2/release/carina-provider-r2.wasm --verify-tag --title "$TAG" --generate-notes
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}

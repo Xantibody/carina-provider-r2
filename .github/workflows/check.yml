@@ -30,3 +30,12 @@ jobs:
         env:
           # The commit a ratchet may not get worse than: the PR's base, or the previous tip of main.
           LINT_BASE: ${{ github.event_name == 'pull_request' && github.event.pull_request.base.sha || github.event.before }}
+      # AIDEV-NOTE: `carina init` installs a `revision = '<ref>'` source only from a .wasm a push run uploaded, so pull requests upload nothing.
+      - if: github.event_name == 'push'
+        run: nix develop --command just component
+      - if: github.event_name == 'push'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: carina-provider-r2
+          path: target/wasm32-wasip2/release/carina-provider-r2.wasm
+          if-no-files-found: error
