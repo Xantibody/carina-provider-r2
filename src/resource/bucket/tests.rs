@@ -5,10 +5,10 @@ use carina_plugin_sdk::protocol::types::{
     CreateStep as WireCreateStep, CreateVerdict as WireCreateVerdict,
 };
 use carina_plugin_sdk::types::{
-    AppliedIdentifier, CreateRequest, Directives, Observation, ReadOutcome, ReadRequest, Resource,
-    ResourceId, Value,
+    AppliedIdentifier, CreateRequest, Directives, Observation, PatchOp, PersistedState,
+    ReadOutcome, ReadRequest, Resource, ResourceId, UpdatePatch, UpdateRequest, Value,
 };
-use carina_plugin_sdk::{CarinaProvider, Sent, dispatch_create};
+use carina_plugin_sdk::{CarinaProvider, Sent, UpdateOutcome, dispatch_create};
 use serde_json::json;
 
 use crate::R2Provider;
@@ -255,4 +255,85 @@ fn keeps_a_bucket_that_may_have_been_created_and_reads_it_back() {
         assert_eq!(requests.len(), 2);
         assert_eq!(requests[1].method, "GET");
     }
+}
+
+fn update_request(storage_class: &str) -> UpdateRequest {
+    UpdateRequest {
+        from: PersistedState {
+            id: id(),
+            identifier: Some("eu/photos".into()),
+            attributes: strings(&[
+                ("name", "photos"),
+                ("jurisdiction", "eu"),
+                ("storage_class", "Standard"),
+                ("location", "weur"),
+                ("creation_date", "2026-12-14T00:00:00.000Z"),
+            ])
+            .into_iter()
+            .map(|(key, value)| (key, value.into()))
+            .collect(),
+            exists: true,
+        },
+        patch: UpdatePatch {
+            ops: vec![PatchOp::Replace {
+                key: "storage_class".into(),
+                value: Value::String(storage_class.into()),
+            }],
+        },
+    }
+}
+
+#[test]
+fn changes_the_storage_class_in_place() {
+    let fake = FakeTransport::default();
+    fake.respond(200, &success(&photos("WEUR")));
+
+    let outcome = provider(&fake)
+        .update(
+            &id(),
+            &identifier("eu/photos"),
+            update_request("InfrequentAccess"),
+        )
+        .unwrap();
+
+    let UpdateOutcome::Done(carina_plugin_sdk::types::UpdateOutcome::Success { state }) = outcome
+    else {
+        panic!("expected the bucket updated, got {outcome:?}");
+    };
+    assert_eq!(
+        state.attributes["storage_class"],
+        Value::String("InfrequentAccess".into()).into()
+    );
+    let requests = fake.requests();
+    assert_eq!(requests.len(), 1);
+    let request = &requests[0];
+    assert_eq!(request.method, "PATCH");
+    assert_eq!(request.uri, format!("{BUCKETS}/photos"));
+    assert_eq!(request.header("cf-r2-jurisdiction"), Some("eu"));
+    assert_eq!(
+        request.header("cf-r2-storage-class"),
+        Some("InfrequentAccess")
+    );
+    assert_eq!(request.body, b"");
+}
+
+#[test]
+fn refuses_to_change_anything_but_the_storage_class_in_place() {
+    let fake = FakeTransport::default();
+    let mut request = update_request("Standard");
+    request.patch.ops = vec![PatchOp::Replace {
+        key: "location_hint".into(),
+        value: Value::String("apac".into()),
+    }];
+
+    let error = provider(&fake)
+        .update(&id(), &identifier("eu/photos"), request)
+        .unwrap_err();
+
+    let message = error.into_host_for_test().to_wire().message;
+    assert!(
+        message.contains("only storage_class can change"),
+        "{message}"
+    );
+    assert!(fake.requests().is_empty());
 }

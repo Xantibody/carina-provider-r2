@@ -150,11 +150,14 @@ impl<T: Transport> CarinaProvider for R2Provider<T> {
 
     fn update(
         &self,
-        _id: &ResourceId,
-        _identifier: &AppliedIdentifier,
-        _request: UpdateRequest,
+        id: &ResourceId,
+        identifier: &AppliedIdentifier,
+        request: UpdateRequest,
     ) -> Result<UpdateOutcome<Never>, ProviderError> {
-        Err(not_yet("update"))
+        match id.resource_type.as_str() {
+            bucket::RESOURCE_TYPE => bucket::update(&self.cloudflare, id, identifier, &request),
+            other => Err(unknown_resource_type(other)),
+        }
     }
 
     fn poll_update(

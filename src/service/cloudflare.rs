@@ -234,7 +234,7 @@ impl<T: Transport> Cloudflare<T> {
                 "cannot encode the bucket to create: {error}"
             )))
         })?;
-        self.call(Method::POST, "/r2/buckets", jurisdiction, body)
+        self.call(Method::POST, "/r2/buckets", jurisdiction, &[], body)
     }
 
     /// The bucket `name` in `jurisdiction`.
@@ -247,6 +247,27 @@ impl<T: Transport> Cloudflare<T> {
             Method::GET,
             &format!("/r2/buckets/{name}"),
             jurisdiction,
+            &[],
+            Vec::new(),
+        )
+    }
+
+    /// Set the storage class of objects later uploaded to bucket `name` without one.
+    ///
+    /// # Errors
+    ///
+    /// Cloudflare refused the request, or no usable answer came back.
+    pub fn set_storage_class(
+        &self,
+        jurisdiction: &str,
+        name: &str,
+        storage_class: &str,
+    ) -> Result<Bucket, Failure> {
+        self.call(
+            Method::PATCH,
+            &format!("/r2/buckets/{name}"),
+            jurisdiction,
+            &[("cf-r2-storage-class", storage_class)],
             Vec::new(),
         )
     }
@@ -256,6 +277,7 @@ impl<T: Transport> Cloudflare<T> {
         method: Method,
         path: &str,
         jurisdiction: &str,
+        headers: &[(&str, &str)],
         body: Vec<u8>,
     ) -> Result<R, Failure> {
         let account = self.account.as_ref().ok_or_else(|| {
@@ -272,6 +294,9 @@ impl<T: Transport> Cloudflare<T> {
             );
         if jurisdiction != DEFAULT_JURISDICTION {
             request = request.header("cf-r2-jurisdiction", jurisdiction);
+        }
+        for (name, value) in headers {
+            request = request.header(*name, *value);
         }
         if !body.is_empty() {
             request = request.header("content-type", "application/json");
