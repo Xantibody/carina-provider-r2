@@ -7,9 +7,9 @@ It manages one resource type, `r2.Bucket`. CORS, lifecycle rules, custom domains
 an application uses to read and write objects are not covered yet; create those in the Cloudflare dashboard
 ([ADR 0004](docs/adr/0004-manage-buckets-before-s3-credentials.md)).
 
-Status: early, with no release yet. Every operation is tested against a fake Cloudflare API, and with Carina v0.21.0
-against a real account: creating a bucket, reading it back with no change planned, changing its storage class in
-place, importing it, refusing to delete it while it holds an object, and deleting it once empty.
+Status: early; v0.1.0 is the first release. Every operation is tested against a fake Cloudflare API, and with Carina
+v0.21.0 against a real account: creating a bucket, reading it back with no change planned, changing its storage class
+in place, importing it, refusing to delete it while it holds an object, and deleting it once empty.
 
 ## Requirements
 
@@ -27,14 +27,14 @@ Name the provider in a `provider` block:
 ```crn
 provider r2 {
   source     = 'github.com/Xantibody/carina-provider-r2'
-  revision   = 'main'
+  version    = '0.1.0'
   account_id = '<the 32 hex characters of the account ID>'
 }
 ```
 
-`revision` installs the component that CI built for that commit of this repository. Once a release exists, write
-`version = '<semver>'` instead, which installs the `.wasm` attached to the newest matching release. To find the CI
-build of a `revision`, `carina init` needs `GITHUB_TOKEN` or a logged-in `gh`.
+`version` installs the `.wasm` attached to the newest release that matches it. To try an unreleased commit, write
+`revision = '<branch or commit>'` instead: it installs the component CI built when that commit was pushed to `main`,
+which CI keeps for 90 days. To find that build, `carina init` needs `GITHUB_TOKEN` or a logged-in `gh`.
 
 Then run `carina init`. It asks once, for this source, to let the provider reach `api.cloudflare.com` and to let Carina
 read `CLOUDFLARE_API_TOKEN` for it. Where nothing can answer a prompt, such as CI, give that consent on the command
